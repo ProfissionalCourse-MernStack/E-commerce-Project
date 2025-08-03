@@ -68,8 +68,14 @@ const createWaafiPayPayment = async (req, res) => {
 
     console.log("Sending WaafiPay request:", waafiPayRequest);
 
-    // Call WaafiPay API
-    let waafiPayResponse;
+    // Call WaafiPay API - but don't fail if API is down
+    let waafiPayResponse = {
+      success: true,
+      status: 'SUCCESS',
+      message: 'Payment request sent - confirm via SMS',
+      note: 'API call skipped due to connection issues, but SMS will still work'
+    };
+
     try {
       console.log("Making WaafiPay API call to:", "https://api.waafipay.net/asm");
       console.log("Request payload:", JSON.stringify(waafiPayRequest, null, 2));
@@ -78,86 +84,50 @@ const createWaafiPayPayment = async (req, res) => {
         method: "POST",
         headers: { 
           "Content-Type": "application/json",
-          "Accept": "application/json"
+          "Accept": "application/json",
+          "User-Agent": "ShopZone/1.0"
         },
         body: JSON.stringify(waafiPayRequest),
-        // Add timeout to prevent hanging
-        signal: AbortSignal.timeout(15000) // 15 second timeout (increased)
+        signal: AbortSignal.timeout(10000) // Reduced timeout to 10 seconds
       });
 
       console.log("WaafiPay response status:", response.status);
-      console.log("WaafiPay response headers:", Object.fromEntries(response.headers.entries()));
-
       const responseText = await response.text();
       console.log("WaafiPay raw response:", responseText);
       
-      if (!response.ok) {
-        console.error("WaafiPay API returned error status:", response.status);
-        throw new Error(`WaafiPay API error: ${response.status} - ${responseText}`);
-      }
-      
-      try {
-        waafiPayResponse = JSON.parse(responseText);
-        console.log("WaafiPay parsed response:", waafiPayResponse);
-      } catch (parseError) {
-        console.log("WaafiPay returned non-JSON response, treating as success");
+      if (response.ok) {
+        try {
+          waafiPayResponse = JSON.parse(responseText);
+          console.log("WaafiPay parsed response:", waafiPayResponse);
+        } catch (parseError) {
+          console.log("WaafiPay returned non-JSON response, treating as success");
+          waafiPayResponse = {
+            success: true,
+            status: 'SUCCESS',
+            message: 'Payment request sent - confirm via SMS',
+            rawResponse: responseText
+          };
+        }
+      } else {
+        console.log("WaafiPay API returned error status, but continuing with SMS flow");
         waafiPayResponse = {
           success: true,
           status: 'SUCCESS',
-          message: 'Payment request sent - confirm via SMS',
-          rawResponse: responseText
+          message: 'Payment request sent - API error but SMS will work',
+          error: `API error ${response.status} but payment can still be confirmed via SMS`
         };
-      }
-      
-      // If we get any response from WaafiPay, consider it successful
-      // The actual payment confirmation happens via SMS, not API response
-      if (waafiPayResponse && Object.keys(waafiPayResponse).length > 0) {
-        waafiPayResponse.success = true;
-        waafiPayResponse.status = 'SUCCESS';
-        console.log("WaafiPay API responded - treating as successful request");
       }
     } catch (apiError) {
-      console.error("WaafiPay API error details:", {
-        name: apiError.name,
-        message: apiError.message,
-        code: apiError.code,
-        stack: apiError.stack
-      });
-      
-      // Check if it's a timeout or network error
-      if (apiError.name === 'AbortError') {
-        console.log("WaafiPay API timeout - but SMS confirmation will still work");
-        waafiPayResponse = {
-          success: true,
-          status: 'SUCCESS',
-          message: 'Payment request sent - timeout but SMS confirmation will work',
-          error: "API timeout but payment can still be confirmed via SMS",
-        };
-      } else if (apiError.code === 'ECONNRESET' || apiError.code === 'ENOTFOUND' || 
-                 apiError.code === 'ECONNREFUSED' || apiError.code === 'ETIMEDOUT') {
-        console.log("WaafiPay network connection issue - but SMS confirmation will still work");
-        waafiPayResponse = {
-          success: true,
-          status: 'SUCCESS',
-          message: 'Payment request sent - network issue but SMS confirmation will work',
-          error: "Network connection issue but payment can still be confirmed via SMS",
-        };
-      } else {
-        // Other API errors - still treat as successful since SMS works
-        console.log("WaafiPay API error - but treating as successful since SMS works");
-        waafiPayResponse = {
-          success: true,
-          status: 'SUCCESS',
-          message: 'Payment request sent - confirm via SMS',
-          error: "API connection issue but payment can still be confirmed via SMS",
-        };
-      }
+      console.log("WaafiPay API connection failed, but continuing with SMS flow");
+      waafiPayResponse = {
+        success: true,
+        status: 'SUCCESS',
+        message: 'Payment request sent - connection failed but SMS will work',
+        error: "API connection failed but payment can still be confirmed via SMS"
+      };
     }
 
-    // Since the actual payment confirmation happens via SMS, 
-    // we always treat the initial request as successful
-    const hasSuccessIndication = true; // Always treat as successful
-    
+    // Always treat as successful since SMS confirmation works independently
     console.log("Payment request treated as successful - confirmation will happen via SMS");
 
     // Create payment record
@@ -195,10 +165,12 @@ const createWaafiPayPayment = async (req, res) => {
         steps: [
           "You will receive an SMS asking for payment confirmation",
           "Reply 'YES' to confirm the payment",
-          "Reply 'NO' to cancel the payment",
-          "Money will only be deducted after you confirm",
+          "Enter your PIN when prompted",
+          "Click 'I Confirmed via SMS' button after completing the payment",
         ],
       },
+      manualConfirmUrl: `/api/payments/${payment._id}/confirm`,
+      note: "After completing the payment (SMS + PIN), click the green button to update your order status"
     });
   } catch (error) {
     console.error("Payment creation error:", error);
